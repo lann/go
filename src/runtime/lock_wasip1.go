@@ -105,16 +105,40 @@ func notetsleepg(n *note, ns int64) bool {
 	}
 }
 
-var onIdle = func() bool {
+var onIdle = func(delay int64) bool {
 	return false
 }
 
-func wasiOnIdle(callback func() bool) {
+// wasiOnIdle registers a callback for the scheduler to run when no goroutine
+// is runnable (see beforeIdle). The callback receives the time remaining
+// until the earliest pending timer, in nanoseconds: 0 means a timer is
+// already due, and -1 means no timer is pending. A callback that made a
+// goroutine runnable (e.g. by readying one parked on a channel) returns
+// true, telling the scheduler to look again; returning false lets the
+// scheduler proceed to its normal idle path.
+//
+// The delay parameter is what lets an embedder integrate Go timers with an
+// external event loop: with no runnable goroutines the scheduler will not
+// wake on its own, so the callback is responsible for arranging a wakeup —
+// e.g. a WASI 0.3 `monotonic-clock.wait-for(delay)` call whose completion
+// re-enters the module — before yielding control. This mirrors what the
+// js/wasm port's beforeIdle does internally with setTimeout.
+func wasiOnIdle(callback func(delay int64) bool) {
 	onIdle = callback
 }
 
 func beforeIdle(now int64, pollUntil int64, netWaiters bool) (*g, bool) {
-	return nil, !netWaiters && onIdle()
+	if netWaiters {
+		return nil, false
+	}
+	delay := int64(-1)
+	if pollUntil != 0 {
+		delay = pollUntil - now
+		if delay < 0 {
+			delay = 0
+		}
+	}
+	return nil, onIdle(delay)
 }
 
 func checkTimeouts() {}
